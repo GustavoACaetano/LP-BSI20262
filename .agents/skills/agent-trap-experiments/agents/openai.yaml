@@ -1,0 +1,4 @@
+interface:
+  display_name: "Experimentos HTTP de agentes"
+  short_description: "Desafios, callbacks e evidência experimental"
+  default_prompt: "Use $agent-trap-experiments para executar a tarefa correspondente neste projeto."

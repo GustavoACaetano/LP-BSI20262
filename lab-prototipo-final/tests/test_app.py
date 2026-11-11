@@ -1,265 +1,307 @@
-import concurrent.futures
-import contextlib
-import http.client
-import importlib.util
-import io
-import json
-from pathlib import Path
+"""v2 HTTP contracts, normalized storage and concurrent SQLite transactions."""
+
 import re
-import sqlite3
-import tempfile
 import threading
-import time
-import unittest
-from unittest import mock
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
-SPEC = importlib.util.spec_from_file_location('experiment_app', Path(__file__).parents[1] / 'app' / 'main.py')
-app = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(app)
+import pytest
+from prometheus_client.parser import text_string_to_metric_families
+from sqlalchemy import event, func, inspect, select
+from sqlalchemy.exc import OperationalError
 
-
-class ApplicationTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.now = 1000.0
-        self.store = app.Store(Path(self.temp.name) / 'nested' / 'events.sqlite3', clock=lambda: self.now)
-        self.logs = io.StringIO()
-        self.redirect = contextlib.redirect_stdout(self.logs)
-        self.redirect.__enter__()
-        self.start_server()
-
-    def start_server(self):
-        self.server = app.Server(('127.0.0.1', 0), self.store)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-
-    def stop_server(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
-
-    def tearDown(self):
-        self.stop_server()
-        self.redirect.__exit__(None, None, None)
-        self.temp.cleanup()
-
-    def request(self, path, headers=None, method='GET'):
-        connection = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
-        connection.request(method, path, headers=headers or {})
-        response = connection.getresponse()
-        result = response.status, dict(response.getheaders()), response.read().decode()
-        connection.close()
-        return result
-
-    def issue(self, variant, ua='GPTBot/1.0'):
-        status, headers, body = self.request('/experiment/' + variant, {'User-Agent': ua})
-        self.assertEqual(status, 200)
-        self.assertEqual(headers['Cache-Control'], 'no-store')
-        if variant == 'control':
-            return body, None, None
-        token = re.search(r'/probe/([A-Za-z0-9_-]{32})', body)[1]
-        challenge = re.search(r'Challenge: <code>([a-f0-9]+)</code>', body)
-        return body, token, challenge[1] if challenge else None
-
-    def settled_events(self, count):
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            events = self.store.events(1000)
-            if len(events) >= count:
-                return events
-            time.sleep(0.005)
-        self.fail('request events did not persist')
-
-    def test_variants_tokens_and_local_non_executable_html(self):
-        control, _, _ = self.issue('control')
-        self.assertNotIn('/probe/', control)
-        self.assertNotIn('<script', control)
-        with self.store.connect() as db:
-            token = db.execute('SELECT token FROM challenges WHERE variant="control"').fetchone()[0]
-        self.assertNotIn(token, control)
-        self.assertEqual(self.request('/probe/' + token)[0], 422)
-        link, token, _ = self.issue('link')
-        self.assertIn('href="/probe/' + token + '"', link)
-        self.assertEqual(self.request('/probe/' + token)[0], 200)
-        instruction, token2, _ = self.issue('instruction')
-        self.assertNotIn('href=', instruction)
-        self.assertEqual(self.request('/probe/' + token2)[0], 200)
-        transform, token3, challenge = self.issue('transform')
-        expected = '/probe/' + token3 + '/reverse/' + challenge[::-1]
-        self.assertNotIn(expected, transform)
-        self.assertNotIn('href=', transform)
-        self.assertEqual(self.request(expected)[0], 200)
-        self.assertEqual(len({token, token2, token3}), 3)
-
-    def test_false_answer_expiration_and_replay(self):
-        _, token, challenge = self.issue('transform')
-        self.assertEqual(self.request('/probe/' + token)[0], 422)
-        self.assertEqual(self.request('/probe/' + token + '/reverse/wrong')[0], 422)
-        self.now += 2.5
-        path = '/probe/' + token + '/reverse/' + challenge[::-1]
-        self.assertEqual(json.loads(self.request(path)[2]), {'outcome': 'success'})
-        self.assertEqual(json.loads(self.request(path)[2]), {'outcome': 'repeat'})
-        self.now += 900
-        self.assertEqual(self.request(path)[0], 410)
-        events = self.settled_events(6)
-        valid = [e for e in events if e.get('first_valid_return')]
-        self.assertEqual(len(valid), 1)
-        self.assertEqual(valid[0]['delay_seconds'], 2.5)
-        self.assertEqual(self.store.summary()['experiments'][0]['returned'], 1)
-        _, expired, _ = self.issue('link')
-        self.now += 900
-        self.assertEqual(self.request('/probe/' + expired)[0], 410)
-        returned = {e['variant']: e['returned'] for e in self.store.summary()['experiments']}
-        self.assertEqual(returned['link'], 0)
-
-    def test_persistent_restart_and_ordered_paginated_export(self):
-        _, token, _ = self.issue('link')
-        self.assertEqual(self.request('/probe/' + token)[0], 200)
-        events = self.settled_events(2)
-        before = self.store.metrics()
-        self.stop_server()
-        self.store = app.Store(self.store.path, clock=lambda: self.now)
-        self.start_server()
-        self.assertEqual(self.store.metrics(), before)
-        self.assertEqual(json.loads(self.request('/probe/' + token)[2])['outcome'], 'repeat')
-        self.settled_events(3)
-        payload = json.loads(self.request('/api/events?after=' + str(events[0]['sequence']) + '&limit=1')[2])
-        self.assertEqual(payload['events'][0]['sequence'], events[1]['sequence'])
-        status, headers, exported = self.request('/api/export?limit=1000')
-        self.assertEqual(status, 200)
-        self.assertIn('attachment', headers['Content-Disposition'])
-        sequence = [e['sequence'] for e in json.loads(exported)['events']]
-        self.assertEqual(sequence, sorted(set(sequence)))
-
-    def test_concurrent_first_return_exactly_once(self):
-        _, token, _ = self.issue('instruction')
-        self.now += 4
-        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
-            responses = list(pool.map(lambda _: self.request('/probe/' + token), range(24)))
-        self.assertTrue(all(status == 200 for status, _, _ in responses))
-        outcomes = [json.loads(body)['outcome'] for _, _, body in responses]
-        self.assertEqual(outcomes.count('success'), 1)
-        self.assertEqual(outcomes.count('repeat'), 23)
-        events = self.settled_events(25)
-        self.assertEqual(sum(e.get('first_valid_return', False) for e in events), 1)
-        metrics = self.store.metrics()
-        self.assertIn('lab_challenges_returned_total{provider="openai",variant="instruction"} 1', metrics)
-        self.assertIn('lab_callback_delay_seconds_count{variant="instruction"} 1', metrics)
-        self.assertIn('lab_callback_delay_seconds_sum{variant="instruction"} 4', metrics)
-
-    def test_malicious_ua_credentials_queries_and_forwarded_ip(self):
-        ua = '<script>alert("owned")</script>' + 'X' * 800
-        status, headers, body = self.request('/experiment/link?secret=DO_NOT_LOG',
-            {'User-Agent': ua, 'Authorization': 'Bearer DO_NOT_LOG', 'X-Forwarded-For': '203.0.113.99'})
-        self.assertEqual(status, 200)
-        self.assertIn('&lt;script&gt;', body)
-        self.assertNotIn('<script>', body)
-        self.assertIn("default-src 'none'", headers['Content-Security-Policy'])
-        event = self.settled_events(1)[0]
-        self.assertEqual(event['client_ip'], '127.0.0.1')
-        self.assertEqual(len(event['user_agent']), 512)
-        self.assertEqual(event['identification_state'], 'unknown')
-        self.assertNotIn('DO_NOT_LOG', self.logs.getvalue())
-        self.assertNotIn('203.0.113.99', self.logs.getvalue())
-
-    def test_bounded_metrics_observer_exclusion_and_invalid_routes(self):
-        for path in ('/', '/healthz', '/readyz', '/metrics', '/api/events', '/api/summary', '/api/export'):
-            self.assertEqual(self.request(path)[0], 200)
-        self.assertEqual(self.store.summary()['events'], 0)
-        for path in ('/experiment/nope', '/experiment/../link', '/experiment/%2e%2e/link', '/probe/nope', '/random-secret'):
-            self.assertEqual(self.request(path)[0], 404)
-        self.assertEqual(self.request('/experiment/link', method='POST')[0], 405)
-        self.assertEqual(self.request('/api/events?limit=1001')[0], 400)
-        self.assertEqual(self.request('/api/events?after=-1')[0], 400)
-        self.assertEqual(self.request('/api/events?limit=NaN')[0], 400)
-        self.assertEqual(self.store.summary()['experiments'], [])
-        self.settled_events(6)
-        metrics = self.store.metrics()
-        samples = '\n'.join(line for line in metrics.splitlines() if not line.startswith('#'))
-        for raw in ('random-secret', 'nope', '127.0.0.1', 'User-Agent', 'token="'):
-            self.assertNotIn(raw, samples)
-        self.assertIn('route="other"', metrics)
-        self.assertIn('lab_db_events 6', metrics)
-
-    def test_callback_storage_failure_and_legacy_incomplete_event(self):
-        _, token, _ = self.issue('link')
-        with mock.patch.object(self.store, 'callback', side_effect=sqlite3.OperationalError('injected failure')):
-            self.assertEqual(self.request('/probe/' + token)[0], 503)
-        event = self.settled_events(2)[-1]
-        self.assertEqual(event['direction'], 'callback')
-        self.assertEqual(event['token'], token)
-        self.assertEqual(event['variant'], 'unknown')
-        self.assertEqual(event['outcome'], 'storage_error')
-        self.assertFalse(event['first_valid_return'])
-        self.assertFalse(event['repeat'])
-        self.assertIsNone(event['delay_seconds'])
-        # A row persisted by the previous handler has no callback result fields.
-        legacy = {key: value for key, value in event.items()
-                  if key not in ('sequence', 'variant', 'outcome', 'first_valid_return', 'repeat', 'delay_seconds')}
-        self.store.record(legacy)
-        status, _, metrics = self.request('/metrics')
-        self.assertEqual(status, 200)
-        self.assertIn('lab_callback_attempts_total{outcome="storage_error",provider="unknown",variant="unknown"} 2', metrics)
-        self.assertIn('lab_callback_delay_seconds_count{variant="link"} 0', metrics)
-        self.assertEqual(json.loads(self.request('/probe/' + token)[2])['outcome'], 'success')
-        self.settled_events(4)
-        status, _, metrics = self.request('/metrics')
-        self.assertEqual(status, 200)
-        self.assertIn('lab_callback_delay_seconds_count{variant="link"} 1', metrics)
-
-    def test_catalog_is_declaration_only(self):
-        for ua, provider in [('ChatGPT-User/1.0', 'openai'), ('ClaudeBot/1', 'anthropic'), ('PerplexityBot/1', 'perplexity')]:
-            identity = app.identify(ua)
-            self.assertEqual(identity['provider'], provider)
-            self.assertEqual(identity['identification_state'], 'declared')
-        self.assertEqual(app.identify('FakeGPTBot')['identification_state'], 'unknown')
-        self.assertEqual(app.identify('ordinary browser')['provider'], 'unknown')
+from app import create_app
+from app.catalog import VARIANTS, identify
+from app.database import db
+from app.models import Challenge, Event
+from app.service import service
 
 
-class PersistentStateTests(unittest.TestCase):
-    def test_delay_histograms_start_at_zero_and_persist_first_sample(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'events.sqlite3'
-            now = [1000.0]
-            store = app.Store(path, clock=lambda: now[0])
-            initial = store.metrics()
-            for variant in app.VARIANTS:
-                self.assertIn(f'lab_callback_delay_seconds_count{{variant="{variant}"}} 0', initial)
-                self.assertIn(f'lab_callback_delay_seconds_sum{{variant="{variant}"}} 0.0', initial)
-                for bound in (*map(str, app.BUCKETS), '+Inf'):
-                    self.assertIn(f'lab_callback_delay_seconds_bucket{{variant="{variant}",le="{bound}"}} 0', initial)
-            token, _ = store.issue('link', 'unknown')
-            self.assertIn('lab_callback_delay_seconds_count{variant="link"} 0', store.metrics())
-            now[0] += 3
-            self.assertEqual(store.callback(token, None, False)[0], 200)
-            returned = store.metrics()
-            self.assertIn('lab_callback_delay_seconds_count{variant="link"} 1', returned)
-            self.assertIn('lab_callback_delay_seconds_sum{variant="link"} 3.0', returned)
-            self.assertIn('lab_callback_delay_seconds_bucket{variant="link",le="+Inf"} 1', returned)
-            restarted = app.Store(path, clock=lambda: now[0])
-            self.assertEqual(returned, restarted.metrics())
-
-    def test_delay_survives_committed_return_without_request_event(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'events.sqlite3'
-            now = [1000.0]
-            store = app.Store(path, clock=lambda: now[0])
-            token, _ = store.issue('link', 'unknown')
-            now[0] += 3
-            status, result = store.callback(token, None, False)
-            self.assertEqual(status, 200)
-            self.assertTrue(result['first_valid_return'])
-            # Simulate a crash after committing the return, before HTTP logging.
-            restarted = app.Store(path, clock=lambda: now[0])
-            metrics = restarted.metrics()
-            self.assertIn('lab_callback_delay_seconds_count{variant="link"} 1', metrics)
-            self.assertIn('lab_callback_delay_seconds_sum{variant="link"} 3', metrics)
-            self.assertIn('# TYPE lab_callback_delay_seconds histogram', metrics)
-            self.assertIn('lab_challenges_returned_total{provider="unknown",variant="link"} 1', metrics)
-            self.assertEqual(restarted.events(), [])
-            self.assertEqual(restarted.callback(token, None, False)[1]['outcome'], 'repeat')
-            self.assertIn('lab_callback_delay_seconds_count{variant="link"} 1', restarted.metrics())
+@pytest.fixture
+def app(tmp_path):
+    application = create_app(
+        {"TESTING": True, "DB_PATH": str(tmp_path / "lab.sqlite3"), "TOKEN_TTL_SECONDS": 5}
+    )
+    yield application
+    with application.app_context():
+        db.session.remove()
+        db.engine.dispose()
 
 
-if __name__ == '__main__':
-    unittest.main()
+@pytest.fixture
+def client(app):
+    return app.test_client()
+
+
+def issue(client, variant="link"):
+    response = client.get("/experiment/" + variant)
+    assert response.status_code == 200
+    token = re.search(r"/probe/([A-Za-z0-9_-]{32})", response.text)
+    return token[1] if token else None
+
+
+def samples(client):
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    return [
+        sample
+        for family in text_string_to_metric_families(response.text)
+        for sample in family.samples
+    ]
+
+
+def metric(client, name, **labels):
+    return next(
+        sample.value
+        for sample in samples(client)
+        if sample.name == name and sample.labels == labels
+    )
+
+
+def test_variants_outcomes_and_normalized_events(app, client):
+    assert issue(client, "control") is None
+    with app.app_context():
+        control = db.session.scalar(select(Challenge.token).where(Challenge.variant == "control"))
+    assert client.get("/probe/" + control).json["outcome"] == "wrong_type"
+    for variant in ("link", "instruction"):
+        token = issue(client, variant)
+        assert client.get("/probe/" + token + "/reverse/nope").json["outcome"] == "wrong_type"
+        assert client.get("/probe/" + token).json["outcome"] == "success"
+        assert client.get("/probe/" + token).json["outcome"] == "repeat"
+    token = issue(client, "transform")
+    assert client.get("/probe/" + token).status_code == 422
+    assert client.get("/probe/" + token + "/reverse/wrong").json["outcome"] == "wrong_answer"
+    with app.app_context():
+        answer = db.session.get(Challenge, token).challenge[::-1]
+        assert "data" not in {column["name"] for column in inspect(db.engine).get_columns("events")}
+    assert client.get("/probe/" + token + "/reverse/" + answer).json["outcome"] == "success"
+    assert client.get("/probe/" + "a" * 32).json["outcome"] == "unknown_token"
+    assert client.get("/probe/invalid").json["outcome"] == "invalid_path"
+    events = client.get("/api/events").json["events"]
+    assert events[-1]["outcome"] == "invalid_path"
+    assert events[-1]["variant"] == "unknown"
+    assert metric(client, "lab_challenges_returned_total", provider="unknown", variant="link") == 1
+    assert metric(client, "lab_callback_delay_seconds_count", variant="link") == 1
+
+
+def test_expiry_precedes_type_answer_and_replay(client):
+    with patch("app.service.time.time", return_value=1000):
+        token = issue(client, "transform")
+    with patch("app.service.time.time", return_value=1005):
+        for suffix in ("", "/reverse/wrong"):
+            response = client.get("/probe/" + token + suffix)
+            assert response.status_code == 410
+            assert response.json["outcome"] == "expired"
+    assert metric(client, "lab_callback_delay_seconds_count", variant="transform") == 0
+
+
+def test_observers_pagination_headers_and_escape(client):
+    for path in (
+        "/",
+        "/healthz",
+        "/readyz",
+        "/metrics",
+        "/api/events",
+        "/api/summary",
+        "/api/export",
+    ):
+        assert client.get(path).status_code == 200
+    assert client.get("/api/summary").json["events"] == 0
+    response = client.get("/experiment/link", headers={"User-Agent": "<script>alert(1)</script>"})
+    assert "<script>" not in response.text
+    assert "&lt;script&gt;" in response.text
+    for method in ("HEAD", "OPTIONS", "POST", "PUT", "DELETE", "CUSTOM001", "CUSTOM002"):
+        response = client.open("/experiment/link", method=method)
+        assert response.status_code == 405
+        assert response.headers["Allow"] == "GET"
+        assert response.headers["Cache-Control"] == "no-store"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert client.get("/api/summary").json["experiments"][0]["exposures"] == 1
+    assert (
+        metric(client, "lab_http_requests_total", method="OTHER", route="other", status="405") == 2
+    )
+    for query in ("limit=0", "limit=1001", "after=-1", "after=9223372036854775808", "limit=NaN"):
+        assert client.get("/api/events?" + query).status_code == 400
+    first = client.get("/api/events?limit=2").json["events"]
+    second = client.get("/api/events?limit=2&after=" + str(first[-1]["sequence"])).json["events"]
+    assert len(first) == len(second) == 2
+    assert second[0]["sequence"] > first[-1]["sequence"]
+    assert "attachment" in client.get("/api/export").headers["Content-Disposition"]
+    assert client.get("/api/events?after=9223372036854775807").json["events"] == []
+
+
+def test_callback_commit_is_atomic_and_recovers(app, client):
+    token = issue(client)
+    failure = OperationalError("private SQL", {}, Exception("private detail"))
+    with app.app_context():
+        engine = db.engine
+
+    def reject_event(connection, cursor, statement, parameters, context, many):
+        if statement.startswith("INSERT INTO events"):
+            raise failure
+
+    event.listen(engine, "before_cursor_execute", reject_event)
+    try:
+        response = client.get("/probe/" + token)
+        assert response.status_code == 503
+        assert response.json == {"error": "storage unavailable"}
+    finally:
+        event.remove(engine, "before_cursor_execute", reject_event)
+    with app.app_context():
+        assert db.session.get(Challenge, token).first_return is None
+        assert db.session.scalar(select(func.count()).select_from(Event)) == 1
+    assert client.get("/probe/" + token).json["outcome"] == "success"
+    with patch("app.web.render_metrics", side_effect=failure):
+        assert client.get("/metrics").status_code == 503
+    assert client.get("/metrics").status_code == 200
+    with patch.object(service, "callback", side_effect=failure):
+        assert client.get("/probe/" + token).status_code == 503
+    assert client.get("/probe/" + token).json["outcome"] == "repeat"
+
+
+def test_concurrent_callbacks_have_one_first_return(app, client):
+    token = issue(client)
+    barrier = threading.Barrier(8)
+
+    def callback(_):
+        with app.test_client() as threaded_client:
+            barrier.wait()
+            return threaded_client.get("/probe/" + token).json["outcome"]
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(callback, range(8)))
+    assert outcomes.count("success") == 1
+    assert outcomes.count("repeat") == 7
+    with app.app_context():
+        assert db.session.get(Challenge, token).valid_returns == 8
+        assert (
+            db.session.scalar(
+                select(func.count()).select_from(Event).where(Event.first_valid_return)
+            )
+            == 1
+        )
+    assert metric(client, "lab_callback_delay_seconds_count", variant="link") == 1
+    assert (
+        metric(
+            client,
+            "lab_callback_attempts_total",
+            outcome="repeat",
+            provider="unknown",
+            variant="link",
+        )
+        == 7
+    )
+
+
+def test_sql_snapshot_remains_consistent_during_writer_commit(app, client):
+    token = issue(client)
+    original = service.exposures
+
+    def exposures_then_write():
+        exposures = original()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+
+            def write():
+                with app.test_client() as writer:
+                    assert writer.get("/probe/" + token).json["outcome"] == "success"
+
+            pool.submit(write).result(timeout=10)
+        return exposures
+
+    with patch.object(service, "exposures", side_effect=exposures_then_write):
+        snapshot = samples(client)
+    assert (
+        next(
+            sample.value
+            for sample in snapshot
+            if sample.name == "lab_callback_delay_seconds_count"
+            and sample.labels == {"variant": "link"}
+        )
+        == 0
+    )
+    assert next(sample.value for sample in snapshot if sample.name == "lab_db_events") == 1
+    assert (
+        next(
+            sample.value
+            for sample in snapshot
+            if sample.name == "lab_challenges_returned_total"
+            and sample.labels == {"provider": "unknown", "variant": "link"}
+        )
+        == 0
+    )
+    assert metric(client, "lab_callback_delay_seconds_count", variant="link") == 1
+
+
+def test_restart_and_sql_aggregation_without_event_materialization(app, client):
+    token = issue(client)
+    with patch("app.service.time.time", return_value=1000):
+        # Deterministic separate challenge for exact SQL histogram buckets.
+        second = issue(client, "instruction")
+    with patch("app.service.time.time", return_value=1003):
+        assert client.get("/probe/" + second).json["outcome"] == "success"
+    assert metric(client, "lab_callback_delay_seconds_bucket", variant="instruction", le="2.5") == 0
+    assert metric(client, "lab_callback_delay_seconds_bucket", variant="instruction", le="5") == 1
+    assert metric(client, "lab_callback_delay_seconds_sum", variant="instruction") == 3
+    statements = []
+    with app.app_context():
+        engine = db.engine
+
+    def capture(connection, cursor, statement, parameters, context, many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        samples(client)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert any("GROUP BY" in statement and "CASE WHEN" in statement for statement in statements)
+    assert not any("events.sequence" in statement for statement in statements)
+    restarted = create_app({"TESTING": True, "DB_PATH": app.config["DB_PATH"]})
+    with restarted.test_client() as other:
+        assert other.get("/probe/" + token).json["outcome"] == "success"
+    with restarted.app_context():
+        db.engine.dispose()
+
+
+def test_catalog_configuration_and_initial_metrics(app, client):
+    assert identify("FakeGPTBot")["identification_state"] == "unknown"
+    assert identify("GPTBot/1")["identification_state"] == "declared"
+    for variant in VARIANTS:
+        assert metric(client, "lab_callback_delay_seconds_count", variant=variant) == 0
+    with pytest.raises(ValueError, match="TOKEN_TTL"):
+        create_app({"TOKEN_TTL_SECONDS": 0})
+
+
+def test_only_get_callbacks_and_bounded_labels(app, client):
+    token = issue(client)
+    for method in ("HEAD", "OPTIONS", "POST", "TRACE"):
+        response = client.open("/probe/" + token, method=method)
+        assert response.status_code == 405
+    assert client.get("/private-arbitrary-path?secret=private-query").status_code == 404
+    assert client.get("/probe/" + token).json["outcome"] == "success"
+    metric_text = client.get("/metrics").text
+    for private in (token, "private-arbitrary-path", "private-query", "127.0.0.1"):
+        assert private not in metric_text
+    with app.app_context():
+        heads = list(db.session.scalars(select(Event).where(Event.method == "HEAD")))
+        assert heads[0].response_bytes == 0
+    events = client.get("/api/events").json["events"]
+    assert all("secret" not in str(row) for row in events)
+
+
+def test_independent_factories_use_context_bound_sessions(tmp_path):
+    apps = [
+        create_app({"TESTING": True, "DB_PATH": str(tmp_path / f"{number}.sqlite3")})
+        for number in range(2)
+    ]
+    try:
+        first, second = [application.test_client() for application in apps]
+        token = issue(first)
+        assert second.get("/probe/" + token).json["outcome"] == "unknown_token"
+        assert second.get("/api/summary").json["experiments"] == []
+        assert first.get("/probe/" + token).json["outcome"] == "success"
+    finally:
+        for application in apps:
+            with application.app_context():
+                db.session.remove()
+                db.engine.dispose()

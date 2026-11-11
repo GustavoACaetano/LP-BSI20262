@@ -1,8 +1,12 @@
 .state/
 .git/
-README.md
 tests/
 infra/
 scripts/
 __pycache__/
 *.py[cod]
+.env
+.env.*
+.venv/
+.venv-agent/
+venv/

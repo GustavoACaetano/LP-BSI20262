@@ -1,28 +1,22 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-export PATH="$ROOT/.state/bin:$PATH"
-STATE="$ROOT/.state"
+source "$(dirname -- "${BASH_SOURCE[0]}")/common.sh"
+"$ROOT/scripts/doctor.sh" cluster
 CLUSTER=agent-trap-lab
-KUBECONFIG="$STATE/kubeconfig"
-mkdir -p "$STATE/node-data" "$STATE/node-data/trap" "$STATE/node-data/prometheus" "$STATE/node-data/grafana"
+KUBECONFIG="$LAB_KUBECONFIG"
+mkdir -p "$STATE/node-data/trap" "$STATE/node-data/prometheus" "$STATE/node-data/grafana"
 chmod 700 "$STATE" "$STATE/node-data"
 export HELM_CONFIG_HOME="$STATE/helm-config"
 export HELM_CACHE_HOME="$STATE/helm-cache"
 export HELM_DATA_HOME="$STATE/helm-data"
-
-for command in docker kind kubectl helm openssl rg sed; do
-  command -v "$command" >/dev/null 2>&1 || { echo "Comando obrigatório ausente: $command" >&2; exit 1; }
-done
-docker info >/dev/null
 
 if [[ -e "$KUBECONFIG" ]]; then
   context="$(kubectl --kubeconfig "$KUBECONFIG" config current-context 2>/dev/null || true)"
   [[ "$context" == "kind-$CLUSTER" ]] || { echo "Kubeconfig existente não pertence ao contexto kind-$CLUSTER; recusando substituir." >&2; exit 1; }
   kubectl --kubeconfig "$KUBECONFIG" cluster-info >/dev/null || { echo "Cluster existente não responde; examine .state antes de continuar." >&2; exit 1; }
 else
-  if kind get clusters | rg -qx "$CLUSTER"; then
+  if kind get clusters | grep -Fxq -- "$CLUSTER"; then
     echo "Cluster $CLUSTER já existe sem o kubeconfig isolado esperado; recusando adoção/substituição." >&2
     exit 1
   fi
@@ -69,4 +63,5 @@ kubectl --kubeconfig "$KUBECONFIG" -n agent-trap-lab rollout status deployment/t
 kubectl --kubeconfig "$KUBECONFIG" -n agent-trap-lab rollout status deployment/prometheus --timeout=180s
 kubectl --kubeconfig "$KUBECONFIG" -n agent-trap-lab rollout status deployment/grafana --timeout=180s
 kubectl --kubeconfig "$KUBECONFIG" -n kube-system rollout status daemonset/cilium --timeout=180s
-echo "Lab pronto. App em http://127.0.0.1:18080; use make grafana, make prometheus ou make hubble-ui para port-forward."
+"$ROOT/scripts/topology.sh" up
+echo "Lab pronto. Use make experiment para gerar tráfego e make interfaces para abrir as interfaces em loopback."

@@ -1,5 +1,10 @@
 # Cilium Lab — Prototipação de observabilidade de rede em Kubernetes
 
+Para trabalhar com agentes neste repositório, consulte [AGENTS.md](AGENTS.md).
+As skills de operação, experimentos e evolução das instruções ficam em
+[.agents/skills](.agents/skills). O laboratório atual está em
+[lab-prototipo-final](lab-prototipo-final/README.md).
+
 Este repositório reúne os materiais de apoio para um projeto de pesquisa e prototipação em redes de Kubernetes com foco em Cilium, eBPF e observabilidade de tráfego. A proposta central do trabalho é explorar a ideia de metrificar o tráfego originado por agentes de IA, avaliando a viabilidade de monitorar e classificar fluxos de rede em ambientes containerizados.
 
 A estrutura do projeto foi organizada para permitir:
@@ -60,6 +65,7 @@ O laboratório tem como foco demonstrar, de forma prática, o funcionamento do C
 │   ├── policy.yaml
 │   ├── agentes-ia.txt
 │   └── metricas-agentes-ia.sh
+├── lab-prototipo-final/       # Laboratório atual: aplicação, kind, containerlab e observabilidade
 ├── slides
 │   ├── Proposta de Projeto - Lab Pesq.pptx
 ```
@@ -81,12 +87,14 @@ O laboratório tem como foco demonstrar, de forma prática, o funcionamento do C
 
 ## Fluxo recomendado
 
-1. Siga o passo a passo de criação da VM em [install-vm.md](install-vm.md).
-2. Prepare o ambiente com as ferramentas em [setup-vm.md](setup-vm.md).
-3. Acesse o diretório [lab-prototipo-inicial](lab-prototipo-inicial) e explore os manifests do protótipo inicial.
-4. Suba os pods e serviços com os arquivos YAML do laboratório.
-5. Aplique a política de rede e valide o comportamento com kubectl, Hubble e ferramentas de observabilidade do Cilium.
-6. Avance para o [lab-prototipo-intermediario](lab-prototipo-intermediario), que metrifica as requisições de agentes de IA autodeclarados.
+O laboratório atual está em [lab-prototipo-final](lab-prototipo-final/README.md).
+Dentro desse diretório, use `make setup`, `make tools`, `sudo -v`, `make up` e
+`make experiment`. `make interfaces` abre os painéis em loopback; `make check`
+executa testes e verificações locais. Containerlab e kind integram o fluxo principal.
+
+Os protótipos inicial e intermediário continuam disponíveis para estudar as etapas
+anteriores. A VM é uma opção de execução; não é requisito para desenvolver/testar
+apenas a aplicação. Siga o README final para requisitos e operação atual.
 
 ---
 

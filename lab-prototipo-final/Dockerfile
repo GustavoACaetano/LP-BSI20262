@@ -1,7 +1,10 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-COPY app/ /app/
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DB_PATH=/data/events.sqlite3 TOKEN_TTL_SECONDS=900
+COPY pyproject.toml README.md /app/
+COPY app/ /app/app/
+COPY tools/ /app/tools/
+RUN pip install --no-cache-dir .
+ENV BIND_HOST=0.0.0.0 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DB_PATH=/data/lab.sqlite3 TOKEN_TTL_SECONDS=900
 EXPOSE 8080
-CMD ["python", "/app/main.py"]
+CMD ["python", "-m", "app.main"]

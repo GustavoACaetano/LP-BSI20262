@@ -1,0 +1,4 @@
+interface:
+  display_name: "Evoluir instruções do projeto"
+  short_description: "Aprendizados comprovados em regras e skills"
+  default_prompt: "Use $project-guidance-evolution para executar a tarefa correspondente neste projeto."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Operar laboratório Cilium"
+  short_description: "Operação e validação de kind, Cilium e VM"
+  default_prompt: "Use $agent-trap-operations para executar a tarefa correspondente neste projeto."

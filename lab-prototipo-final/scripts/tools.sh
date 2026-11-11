@@ -8,6 +8,9 @@ case "$(uname -m)" in
   aarch64|arm64) arch=arm64 ;;
   *) echo 'Arquitetura não suportada.' >&2; exit 1 ;;
 esac
+for tool in curl sha256sum awk tar install; do
+  command -v "$tool" >/dev/null || { echo "Comando ausente: $tool" >&2; exit 1; }
+done
 mkdir -p "$ROOT/.state/bin"
 tmp="$(mktemp -d "$ROOT/.state/tools.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -32,6 +35,12 @@ fetch "https://github.com/cilium/hubble/releases/download/v1.20.2/hubble-linux-$
 fetch "https://github.com/cilium/hubble/releases/download/v1.20.2/hubble-linux-$arch.tar.gz.sha256sum" hubble.sum
 verify hubble.tar.gz hubble.sum
 tar -xzf "$tmp/hubble.tar.gz" -C "$tmp" hubble
+fetch "https://github.com/srl-labs/containerlab/releases/download/v0.81.1/containerlab_0.81.1_linux_$arch.tar.gz" containerlab.tar.gz
+fetch "https://github.com/srl-labs/containerlab/releases/download/v0.81.1/checksums.txt" containerlab.checksums
+awk -v file="containerlab_0.81.1_linux_$arch.tar.gz" '$2 == file {print $1}' "$tmp/containerlab.checksums" >"$tmp/containerlab.sum"
+verify containerlab.tar.gz containerlab.sum
+tar -xzf "$tmp/containerlab.tar.gz" -C "$tmp" containerlab
+install -m 755 "$tmp/containerlab" "$ROOT/.state/bin/containerlab"
 install -m 755 "$tmp/kind" "$tmp/kubectl" "$tmp/hubble" "$ROOT/.state/bin/"
 install -m 755 "$tmp/linux-$arch/helm" "$ROOT/.state/bin/helm"
 echo 'Ferramentas instaladas apenas em .state/bin; make e scripts usam esse diretório.'

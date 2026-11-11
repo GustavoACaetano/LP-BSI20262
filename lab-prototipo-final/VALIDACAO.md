@@ -1,30 +1,54 @@
-# Validação executada em 14/10/2026
+# Validação da reformulação — 28/10/2026
 
-Para a explicação das decisões e do funcionamento, consulte [DOCUMENTACAO.md](DOCUMENTACAO.md). Para reproduzir os comandos, consulte [README.md](README.md).
+Alvo: checkout local `lab-prototipo-final`, cluster `agent-trap-lab`. A nova
+implementação usa banco normalizado próprio; não implementa migração de schemas.
+VM e provedores reais não foram usados para validar esta reformulação.
 
-Ambiente real neste host: Docker 29.1.4; cluster dedicado `agent-trap-lab`, node Kubernetes 1.34.0, Cilium/Hubble 1.20.2, CLI Hubble 1.20.2. Kubeconfig e binários locais em `.state/`, sem alterar configuração global.
+| Camada | Evidência atual |
+|---|---|
+| Setup Python | Pacote instalado via `pyproject.toml`, extras dev/agent e `pip check` |
+| Código | `make check`: 93 testes pytest, Ruff e sintaxe Bash aprovados |
+| Persistência | TTL, concorrência, rollback atômico Challenge+Event, snapshot durante escrita, reinício e isolamento entre apps |
+| Clientes | MockTransport/SDK simulado; contenção de origem/rotas, orçamento, cookies, redirects, tracing e relatórios privados |
+| Operação | Stubs verificam preflight, propriedade, ordem de provisionamento, topologia e lifecycle/PIDs dos encaminhamentos |
+| Ferramentas | `make tools` instalou cinco CLIs, incluindo containerlab, com checksums oficiais |
+| Imagem | Docker build aprovado; smoke das quatro variantes contra Gunicorn em container temporário: PASS |
+| Cluster/containerlab | Usuário confirmou `sudo -v && make up && make experiment`; conferência real encontrou workloads prontos e dois clientes running |
+| Imagem final no cluster | Carregada no kind; rollout da aplicação concluído; `make experiment` repetido: ambos os clientes PASS |
+| HTTP L7 | Amostra Hubble de 100 eventos HTTP; incluiu 13 ocorrências de cada UA sintético conhecido |
+| Métricas/painéis | `make verify`: 3 alvos saudáveis, 16 painéis, 17 consultas válidas com séries |
+| Interface visual | Primeiros quatro painéis Grafana inspecionados no navegador, com gráficos renderizados |
+| Acessos | Inicialização, persistência entre execuções, parada e reabertura dos quatro encaminhamentos testadas de fato |
+| Manifests | `kubectl apply --dry-run=server` validou workloads/observabilidade e CiliumNetworkPolicy; `promtool check config` aprovado |
+| SDK opcional | Instalação e imports reais de LangChain/Gemini aprovados, sem invocação de modelo |
+| Orientação | Verificador do projeto e validadores das duas skills alteradas aprovados |
 
-## Resultados
+O experimento completo terminou com 44 eventos: duas exposições por variante para
+cada um dos perfis declarado/desconhecido, zero retornos no controle e dois
+retornos únicos nas outras variantes por perfil. `GPTBot/1.0` foi sintetizado pelo
+cliente; isso não representa tráfego real da OpenAI nem autentica a origem.
 
-- **10 testes passaram** em Python 3.12, com servidor HTTP real em loopback: quatro variantes, tokens, TTL, resposta incorreta, replay, persistência/reinício, concorrência com 24 callbacks e um primeiro retorno, headers hostis, exclusão de scrapes/probes, falha transitória SQLite, compatibilidade com evento incompleto e histograma inicial zerado.
-- Cluster criado, Cilium/Envoy/Hubble, aplicação, Prometheus e Grafana executados com pods prontos.
-- Smoke de cliente Docker **fora do Kubernetes**, pela rede `kind` e NodePort: PASS. Primeira execução: 11 eventos, uma exposição por variante, zero retornos no controle e um primeiro retorno nas outras três variantes.
-- Reaplicação com build/load e restart preservou SQLite. Segundo smoke: 22 eventos e duas exposições por variante, sem perder a primeira execução.
-- Header sintético `GPTBot/1.0`: smoke PASS; classificação `provider=openai`, apenas declaração. Total após três execuções: 33 eventos, nove primeiros retornos nas variantes com estímulo e zero no controle.
-- Hubble observou eventos HTTP L7 e headers `User-Agent` dos clientes externos; captura com CLI 1.20.2 confirmou `GPTBot/1.0`. Evidência JSONL local em `.state/hubble-validation.jsonl` inclui dados do experimento e não é versionada.
-- Prometheus: alvos `trap`, `cilium-agent` e `prometheus` com `health=up`.
-- Grafana: dashboard provisionado com 16 painéis; todas as 17 consultas PromQL (um painel tem p50 e p95) executaram com sucesso via APIs e retornaram séries após os testes.
-- `promtool check config` validou a configuração real; `kubectl apply --dry-run=server` validou todos os manifests e a CiliumNetworkPolicy contra a API real.
-- Scripts Bash passaram em `bash -n`. `make tools` completou instalação local das quatro CLIs com checksums oficiais.
+## Otimização verificável
 
-## Correções identificadas pela validação
+`make benchmark` cria um banco descartável, popula eventos sintéticos e mede a
+agregação. Com 1.000 e 30.000 eventos, a memória Python de um scrape permaneceu na
+ordem de 0,1–0,2 MB. A medição usa tracemalloc e não inclui todo o RSS/SQLite.
+A saída de métricas permaneceu na ordem de 8 KB porque o número de grupos é fixo.
+Tempo de consulta ainda cresce com o histórico; não é teste de carga prolongada.
+O teste SQL também verifica que o scrape não materializa linhas de Event.
 
-O kind com CNI padrão desabilitado não deve esperar nodes Ready antes de instalar Cilium. Cilium Operator usa uma réplica neste cluster de um node. Prometheus/Grafana usam rollout Recreate para evitar instâncias compartilhando o mesmo volume; um rollout real revelou o lock do TSDB antes dessa correção. A reaplicação concluiu após o ajuste, preservando dados.
+## Correções encontradas na integração
 
-A revisão de callbacks encontrou erro transitório SQLite capaz de persistir evento incompleto e quebrar métricas; o fallback e seu teste de regressão corrigem isso. Histogramas de atraso iniciam em zero e o painel usa quantis acumulados para incluir experimentos esparsos.
+- A aplicação local passou a usar loopback; o container declara bind de rede.
+- A aplicação não recebe port-forward sobre a porta NodePort 18080.
+- Encaminhamentos são iniciados em sessões independentes com setsid, com flock e
+  identidade PID/starttime/digest; sobreviveram ao encerramento do launcher.
+- A leitura de identidade tolera o processo encerrar durante a parada, sem ruído.
 
-## Limites da evidência
+## Limites
 
-Nenhum LLM real foi executado; os clientes de smoke são scripts determinísticos. Nenhuma taxa de detecção de IA ou ilegitimidade foi medida. Não foram testados HTTPS, acesso público, containerlab, CDN, carga prolongada ou reinicialização completa do host. O provisionamento e as consultas de Grafana foram verificados por API, sem inspeção visual no navegador.
-
-Atualização do estado do desafio e gravação do evento HTTP são transações separadas: uma falha de processo entre elas pode perder uma tentativa/evento HTTP, mas o primeiro retorno e seu atraso permanecem persistidos. A coleta de fluxos CLI deve ser iniciada explicitamente; não há garantia de captura contínua sem perdas. Detalhes em [README.md](README.md).
+O laboratório ficou em execução para uso. O shutdown completo de cluster/clientes
+foi testado por stubs; a parada real dos encaminhamentos foi executada. Não houve
+chamada paga Gemini, teste de VM, reboot, falha física de storage, TLS ou avaliação
+de eficácia de detecção. A inspeção visual foi parcial; as 17 consultas foram
+validadas por API. Hubble é evidência de rede distinta dos eventos da aplicação.

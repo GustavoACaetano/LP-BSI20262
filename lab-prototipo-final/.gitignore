@@ -4,3 +4,13 @@ __pycache__/
 *.sqlite3*
 .venv/
 clab-agent-trap-clients/
+.venv-agent/
+venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
