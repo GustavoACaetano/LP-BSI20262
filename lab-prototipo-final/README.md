@@ -93,3 +93,4 @@ e endereços privados. Não publique `.state` ou `.env`; os acessos usam loopbac
 - [Cliente Gemini opcional](AGENTE-GEMINI.md)
 - [Validação da reformulação](VALIDACAO.md)
 - [Execução em VM por SSH](VM-192.168.122.131.md)
+- [Solução de problemas](SOLUCAO-DE-PROBLEMAS.md)
