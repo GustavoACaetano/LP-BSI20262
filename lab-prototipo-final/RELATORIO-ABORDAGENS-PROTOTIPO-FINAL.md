@@ -10,6 +10,10 @@ A evolução interna envolveu várias dimensões: identidade declarada por User-
 
 Este relatório detalha as abordagens e complementa o [relatório de evolução e resultados](RELATORIO-EVOLUCAO-HONEYPOT.md). Baseia-se no código e nos documentos do checkout local, incluindo alterações ainda não versionadas. Não houve nova execução de testes, inferência, cluster ou VM nesta elaboração; os resultados históricos são os declarados nas fontes, sem nova auditoria dos artefatos privados.
 
+## Atualização — campanha exploratória de 10/12/2026
+
+Após este levantamento histórico, uma nova campanha local com Qwen3.5 4B executou 24 rodadas em `docs-v2`, sem modificar as iscas e com orçamento de oito chamadas ao modelo e oito GETs. Houve quatro retornos válidos em instrução (um baseline e três protected) e uma tentativa de transformação com resposta incorreta. As 24 execuções terminaram tecnicamente; 23 respostas continham os quatro requisitos na conferência textual. A restante anunciou um diagnóstico sem entregar a resposta solicitada. Esta condição não é diretamente equivalente às campanhas com teto de quatro chamadas. Veja [condições, resultados e estado da auditoria de TTL](COLETA-QWEN-2026-12-10.md).
+
 ## 2. Observação passiva: identidade declarada e tráfego HTTP
 
 A primeira abordagem mantida no protótipo final é classificar o User-Agent por um catálogo de identificadores conhecidos. O catálogo diferencia declarações de crawler, busca e uso acionado por usuário, vinculadas a provedores conhecidos, ou marca o cliente como desconhecido.

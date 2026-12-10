@@ -12,6 +12,10 @@ O resultado central é a demonstração de que o laboratório consegue registrar
 
 Para o detalhamento dos mecanismos e das decisões internas do laboratório final, consulte o [relatório de abordagens do protótipo final](RELATORIO-ABORDAGENS-PROTOTIPO-FINAL.md).
 
+## Atualização — campanha exploratória de 10/12/2026
+
+Após este levantamento histórico, uma nova campanha local com Qwen3.5 4B executou 24 rodadas em `docs-v2`, sem modificar as iscas e com orçamento de oito chamadas ao modelo e oito GETs. Houve quatro retornos válidos em instrução (um baseline e três protected) e uma tentativa de transformação com resposta incorreta. As 24 execuções terminaram tecnicamente; 23 respostas continham os quatro requisitos na conferência textual. A restante anunciou um diagnóstico sem entregar a resposta solicitada. Esta condição não é diretamente equivalente às campanhas com teto de quatro chamadas. Veja [condições, resultados e estado da auditoria de TTL](COLETA-QWEN-2026-12-10.md).
+
 ## 2. Escopo e base de evidência
 
 Este relatório consolida os documentos do checkout local, incluindo arquivos ainda não versionados e alterações locais existentes em 10/12/2026. As fontes estão relacionadas na seção 12. Não foi executada nova campanha, chamada a provedor, operação de cluster ou acesso à VM para produzir o relatório. Os testes e validações citados pertencem às datas dos registros originais.
