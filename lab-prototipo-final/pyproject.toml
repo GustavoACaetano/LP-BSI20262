@@ -20,6 +20,7 @@ dev = ["pytest==9.2.0", "ruff==0.17.3", "httpx==0.28.1", "pydantic==2.14.1", "Py
 agent = [
   "langchain>=1.0,<2",
   "langgraph>=1.0,<2",
+  "langchain-ollama>=1.0,<2",
   "langchain-google-genai>=4.0,<5",
   "python-dotenv>=1,<2",
   "httpx==0.28.1",
@@ -33,7 +34,12 @@ lab-agent = "tools.llm_agent:main"
 include = ["app*", "tools*"]
 
 [tool.setuptools.package-data]
-app = ["templates/*.html", "templates/stimuli/*.html"]
+app = [
+  "templates/*.html",
+  "templates/stimuli/*.html",
+  "templates/docs_stimuli/*.html",
+  "templates/docs_v2_stimuli/*.html",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

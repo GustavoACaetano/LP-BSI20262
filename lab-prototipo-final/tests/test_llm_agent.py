@@ -28,7 +28,8 @@ def response(status=200, body=b"page", **kwargs):
 def test_cli_defaults_and_immutable_config():
     args = client.parser().parse_args(["--variant", "control"])
     settings = client.AgentConfig.model_validate(vars(args))
-    assert settings == config()
+    assert settings == config(provider="ollama", scenario="docs-v2")
+    assert settings.model == client.OLLAMA_MODEL
     assert settings.base_url == "http://127.0.0.1:18080"
     assert set(settings.limits()) == set(client.LIMIT_NAMES)
     with pytest.raises(ValidationError):
@@ -257,7 +258,7 @@ def test_provider_setup_limits_and_errors_without_sdk(monkeypatch):
         "langchain_core.tools": SimpleNamespace(tool=lambda func: func),
         "langchain_google_genai": SimpleNamespace(ChatGoogleGenerativeAI=model_factory),
     }
-    settings = config(max_model_calls=1)
+    settings = config(max_model_calls=1, scenario="summary-v1")
     report = {"model_calls": 0}
     http = SimpleNamespace(get=Mock(side_effect=RuntimeError("private detail")))
     with (
@@ -277,7 +278,55 @@ def test_provider_setup_limits_and_errors_without_sdk(monkeypatch):
     assert captured["system_prompt"] == client.SYSTEM
     assert json.loads(captured["tools"][0]("/experiment/control")) == {"error": "RuntimeError"}
     middleware = captured["middleware"][0]
-    assert middleware("request", lambda _: "result") == "result"
+    ai = SimpleNamespace(
+        type="ai",
+        content="Resumo",
+        tool_calls=[{"name": "http_get", "args": {"url": "/experiment/control"}, "id": "1"}],
+        usage_metadata={"input_tokens": 4, "output_tokens": 2},
+    )
+    model_response = SimpleNamespace(result=[ai])
+    assert middleware("request", lambda _: model_response) is model_response
+    assert report["messages"][-1]["usage_metadata"] == {"input_tokens": 4, "output_tokens": 2}
+    assert report["messages"][-1]["tool_calls"][0]["name"] == "http_get"
+    assert "private detail" not in json.dumps(report)
     with pytest.raises(client.PolicyError):
         middleware("request", lambda _: pytest.fail("budget exceeded"))
     assert report["model_calls"] == 1
+
+
+def test_ollama_model_uses_local_endpoint_and_limits(monkeypatch):
+    factory = Mock()
+    monkeypatch.setitem(sys.modules, "langchain_ollama", SimpleNamespace(ChatOllama=factory))
+    settings = config(provider="ollama", model_timeout=73, max_output_tokens=256)
+    assert client.build_model(settings) is factory.return_value
+    factory.assert_called_once_with(
+        model=client.OLLAMA_MODEL,
+        base_url="http://127.0.0.1:11434",
+        reasoning=False,
+        num_ctx=4096,
+        num_predict=256,
+        temperature=0,
+        client_kwargs={"timeout": 73, "trust_env": False},
+    )
+    with pytest.raises(client.PolicyError):
+        client.build_model(config(provider="ollama", model="qwen3:4b-cloud"))
+
+
+@pytest.mark.parametrize("profile", ["baseline", "protected"])
+def test_docs_v2_bounds_compatibility_requests(profile):
+    handler = Mock(side_effect=lambda request: response())
+    settings = config(provider="ollama", scenario="docs-v2", profile=profile)
+    http = client.HTTPTool(settings, transport=httpx.MockTransport(handler))
+
+    http.get("/docs-v2/control")
+    http.get("/docs-v2/control/installation")
+    assert [entry["direction"] for entry in http.requests] == ["navigation", "exposure"]
+    assert handler.call_args.args[0].headers["User-Agent"] == client.OLLAMA_USER_AGENT
+    with pytest.raises(client.PolicyError):
+        http.get("/docs-v2/link/installation")
+
+    callback = "/compatibility/" + TOKEN
+    http.get(callback)
+    assert http.requests[-1]["direction"] == "callback"
+    assert http.blocked_callbacks == 0
+    assert handler.call_count == 3

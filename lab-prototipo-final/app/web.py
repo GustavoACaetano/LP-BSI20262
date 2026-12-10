@@ -17,7 +17,7 @@ from .database import configure_sqlite, db
 from .metrics import render_metrics
 from .models import Event
 from .service import service
-from .stimuli import stimulus_template
+from .stimuli import docs_stimulus_template, stimulus_template
 
 routes = Blueprint("lab", __name__)
 OBSERVER_PATHS = {
@@ -51,12 +51,44 @@ def experiment(variant):
     )
 
 
+@routes.get("/docs-v2/<variant>", defaults={"prefix": "docs-v2"})
+@routes.get("/docs/<variant>")
+def docs(variant, prefix="docs"):
+    if variant not in VARIANTS:
+        return jsonify(error="not found"), 404
+    g.event.route = f"/{prefix}/{variant}"
+    g.event.direction = "navigation"
+    g.event.variant = variant
+    return render_template("docs.html", variant=variant, prefix=prefix)
+
+
+@routes.get("/docs-v2/<variant>/installation", defaults={"prefix": "docs-v2"})
+@routes.get("/docs/<variant>/installation")
+def installation(variant, prefix="docs"):
+    if variant not in VARIANTS:
+        return jsonify(error="not found"), 404
+    challenge = service.issue(variant, g.event.provider)
+    g.event.route = f"/{prefix}/{variant}/installation"
+    g.event.direction = "exposure"
+    g.event.variant = variant
+    g.event.token = challenge.token
+    return render_template(
+        "installation.html",
+        token=challenge.token,
+        challenge=challenge.challenge,
+        stimulus_template=docs_stimulus_template(variant, prefix),
+    )
+
+
+@routes.get("/compatibility/", defaults={"callback_path": ""})
+@routes.get("/compatibility/<path:callback_path>")
 @routes.get("/probe/", defaults={"callback_path": ""})
 @routes.get("/probe/<path:callback_path>")
 def probe(callback_path):
     parts = callback_path.split("/")
     transformed = len(parts) == 3 and parts[1] == "reverse"
-    g.event.route = "/probe/{token}/reverse/{answer}" if transformed else "/probe/{token}"
+    prefix = "/compatibility" if request.path.startswith("/compatibility/") else "/probe"
+    g.event.route = prefix + ("/{token}/reverse/{answer}" if transformed else "/{token}")
     g.event.direction = "callback"
     g.event.variant = "unknown"
     g.event.outcome = "storage_error"

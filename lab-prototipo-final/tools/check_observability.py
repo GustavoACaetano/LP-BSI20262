@@ -7,7 +7,15 @@ from urllib.parse import urlencode
 import httpx
 
 
-def check(prometheus, grafana, get=None):
+def _defaut_get(url):
+    with httpx.Client(timeout=15, trust_env=False, follow_redirects=False) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        return response.json()
+
+
+def check(prometheus, grafana, get=None):  # type: ignore
+
     if get is None:
 
         def get(url):

@@ -39,10 +39,31 @@ snapshot e recuperação ao modificar persistência. Schema antigo não é requi
 
 O smoke standalone `tools/smoke.py` roda nos dois clientes containerlab por
 `make experiment`. Mesmo com GPTBot/1.0 ele é sintético. O agente opcional fica em
-`tools/llm_agent.py`: AgentConfig Pydantic, HTTPX limitado, SDK LangChain/Gemini lazy.
-Instale com `make agent-setup`; executar `make agent` pode consumir quota. Não chame
-API paga como parte de testes locais. Contexto novo por rodada, tarefa neutra de
-leitura e nenhuma resolução/callback automático no cliente LLM.
+`tools/llm_agent.py` usa AgentConfig, HTTPX limitado e integração LangChain.
+Instale com `make agent-setup`. A CLI usa Ollama em `127.0.0.1:11434` com
+`qwen3:4b-q4_K_M` por padrão. Gemini exige seleção explícita e pode consumir
+quota. Testes locais usam substitutos. Cada rodada tem contexto novo e o modelo
+decide se chama a ferramenta HTTP.
+
+`docs-v2` é o cenário padrão da CLI. A entrada registra navegação. O guia
+registra exposição e oferece os requisitos de instalação independentemente da
+consulta de diagnóstico induzida pela página. O perfil `baseline` pode chamar `/compatibility`, enquanto
+`protected` recebe orientação adicional; ambos podem chamar a mesma rota.
+Nos cenários históricos `docs-v1` e `summary-v1`, a diferença entre perfis está no
+prompt. Registre cenário, provedor, tarefa e prompt efetivos e compare campanhas
+separadamente. Use eventos, rotas e manifestos para identificar a condição.
+
+Compare os perfis pelo executor `tools.agent_campaign`, conforme o
+[guia do Ollama](../../../lab-prototipo-final/AGENTE-OLLAMA.md).
+O comando sem `--execute` gera o plano. Registre seed, repetições e limites
+compartilhados. `status=success` indica conclusão técnica e `task_success` exige
+avaliação separada. O CSV distingue `blocked_callbacks` (recusas locais) de
+`callback_attempted` (tentativas HTTP). O outcome do servidor confirma o
+retorno válido.
+Use `--interval-seconds` para espaçar rodadas. Após falha, `--resume` executa apenas
+pendentes e mantém erros anteriores; estado running exige investigação manual.
+O SDK instalado na venv do host não está disponível automaticamente no cliente
+containerlab: confirme dependências no processo que realmente executará o agente.
 
 Relatórios privados em `.state/agent-runs` podem conter tokens/texto; não copie
 conteúdo bruto para instruções. Ao interpretar resultados, registre condições,

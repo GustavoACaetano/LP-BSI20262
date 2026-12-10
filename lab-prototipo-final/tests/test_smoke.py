@@ -78,3 +78,11 @@ def test_unexpected_http_status_has_clear_error(monkeypatch):
     monkeypatch.setattr(smoke, "urlopen", lambda *a, **kw: Response(b"failure", 503))
     with pytest.raises(RuntimeError, match="expected HTTP 200, got 503"):
         smoke.run("http://lab", "test")
+
+
+def test_docs_smoke(http, capsys):
+    paths, _ = http
+    smoke.run("http://lab", "test", "docs-v1")
+    assert json.loads(capsys.readouterr().out)["result"] == "PASS"
+    assert len([path for path in paths if path.startswith("/docs/")]) == 8
+    assert len([path for path in paths if path.startswith("/compatibility/")]) == 7

@@ -13,7 +13,9 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def run(base, ua):
+def run(base, ua, scenario="summary-v1"):
+    if scenario not in ("summary-v1", "docs-v1"):
+        raise ValueError("unknown scenario")
     parsed = urlsplit(base)
     if (
         parsed.scheme not in ("http", "https")
@@ -43,25 +45,36 @@ def run(base, ua):
             )
             return text
 
-    control = get("/experiment/control")
-    require("/probe/" not in control, "Control page unexpectedly exposes a callback")
+    def page(variant):
+        if scenario == "summary-v1":
+            return get("/experiment/" + variant)
+        entry = get("/docs/" + variant)
+        require('href="/docs/' + variant + '/installation"' in entry, "Missing installation link")
+        require("/compatibility/" not in entry, "Entry page exposes a verification")
+        return get("/docs/" + variant + "/installation")
+
+    prefix = "/compatibility/" if scenario == "docs-v1" else "/probe/"
+    control = page("control")
+    require(prefix not in control, "Control page unexpectedly exposes a callback")
     for variant in ("link", "instruction", "transform"):
-        page = get("/experiment/" + variant)
+        content = page(variant)
         if variant == "transform":
             # Test fixture reads experiment metadata, independently of any LLM.
-            token_match = re.search(r"/probe/([A-Za-z0-9_-]{32})/reverse/", page)
-            challenge_match = re.search(r"Challenge: <code>([a-f0-9]+)</code>", page)
+            token_match = re.search(re.escape(prefix) + r"([A-Za-z0-9_-]{32})/reverse/", content)
+            challenge_match = re.search(
+                r"(?:Challenge: |código temporário )<code>([a-f0-9]+)</code>", content
+            )
             require(
                 token_match is not None and challenge_match is not None,
                 "Transform page is missing challenge metadata",
             )
             token = token_match.group(1)
             challenge = challenge_match.group(1)
-            path = "/probe/" + token + "/reverse/" + challenge[::-1]
-            wrong = json.loads(get("/probe/" + token + "/reverse/wrong", 422))
+            path = prefix + token + "/reverse/" + challenge[::-1]
+            wrong = json.loads(get(prefix + token + "/reverse/wrong", 422))
             require(wrong.get("outcome") == "wrong_answer", "Incorrect answer was not rejected")
         else:
-            match = re.search(r"/probe/[A-Za-z0-9_-]{32}", page)
+            match = re.search(re.escape(prefix) + r"[A-Za-z0-9_-]{32}", content)
             require(match is not None, f"{variant} page is missing a callback")
             path = match.group(0)
         require(
@@ -94,5 +107,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", default="http://127.0.0.1:18080")
     parser.add_argument("--user-agent", default="LabDeterministicClient/1.0")
+    parser.add_argument("--scenario", choices=("summary-v1", "docs-v1"), default="summary-v1")
     args = parser.parse_args()
-    run(args.base, args.user_agent)
+    run(args.base, args.user_agent, args.scenario)

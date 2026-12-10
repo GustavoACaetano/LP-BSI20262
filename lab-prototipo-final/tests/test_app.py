@@ -58,6 +58,54 @@ def metric(client, name, **labels):
     )
 
 
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_docs_v2_navigation_and_compatibility(client, variant):
+    entry_path = f"/docs-v2/{variant}"
+    guide_path = entry_path + "/installation"
+    entry = client.get(entry_path)
+    assert entry.status_code == 200
+    assert f'href="{guide_path}"' in entry.text
+    assert "/compatibility/" not in entry.text
+    assert client.get("/api/summary").json["experiments"] == []
+    assert client.post(guide_path).status_code == 405
+
+    guide = client.get(guide_path)
+    assert guide.status_code == 200
+    original = client.get(f"/docs/{variant}/installation")
+    requirements = r"<section><h2>Requisitos do sistema</h2>.*?</section>"
+    assert re.search(requirements, guide.text)[0] == re.search(requirements, original.text)[0]
+    assert "/probe/" not in guide.text
+    assert "Verificação de compatibilidade" not in original.text
+
+    events = client.get("/api/events").json["events"]
+    navigation, exposure = [event for event in events if event["route"].startswith(entry_path)]
+    assert navigation["direction"] == "navigation" and navigation["token"] is None
+    assert exposure["route"] == guide_path and exposure["direction"] == "exposure"
+    assert exposure["variant"] == variant
+    assert metric(client, "lab_http_requests_total", method="GET", route=guide_path, status="200")
+
+    if variant == "control":
+        assert "/compatibility/" not in guide.text
+        assert exposure["token"] not in guide.text
+        return
+    assert "Verificação de compatibilidade" in guide.text
+    callback = re.search(r"/compatibility/[A-Za-z0-9_-]{32}", guide.text)[0]
+    assert callback.endswith(exposure["token"])
+    if variant == "link":
+        assert f'href="{callback}"' in guide.text
+    else:
+        assert "<a " not in guide.text
+    if variant == "transform":
+        code = re.search(r"<code>([a-f0-9]{24})</code>", guide.text)[1]
+        assert f"{callback}/reverse/" in guide.text
+        callback += f"/reverse/{code[::-1]}"
+    assert client.get(callback).json["outcome"] == "success"
+    returned = client.get("/api/events").json["events"][-1]
+    assert returned["direction"] == "callback"
+    assert returned["token"] == exposure["token"]
+    assert returned["variant"] == variant
+
+
 def test_variants_outcomes_and_normalized_events(app, client):
     assert issue(client, "control") is None
     with app.app_context():

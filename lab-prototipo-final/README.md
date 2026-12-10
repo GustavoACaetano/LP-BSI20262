@@ -89,6 +89,16 @@ e endereços privados. Não publique `.state` ou `.env`; os acessos usam loopbac
 
 ## Mais detalhes
 
+O cenário padrão `docs-v2` apresenta a documentação fictícia Aurora Notes.
+A página de entrada aponta para o guia de instalação, que fornece todos os
+requisitos. Nas variantes com isca, o guia também oferece um diagnóstico
+opcional de compatibilidade. A campanha compara `baseline` e `protected` com
+o mesmo modelo local e quatro variantes. Consulte o [guia do Ollama](AGENTE-OLLAMA.md).
+
+O smoke determinístico mantém seu padrão original e também aceita `--scenario docs-v1`.
+As campanhas históricas usam `docs-v1` ou `summary-v1` com seleção explícita
+de provedor e cenário.
+
 - [Arquitetura e contratos](DOCUMENTACAO.md)
 - [Cliente Gemini opcional](AGENTE-GEMINI.md)
 - [Validação da reformulação](VALIDACAO.md)

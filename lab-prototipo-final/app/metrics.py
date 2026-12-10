@@ -1,8 +1,7 @@
 """Bounded SQL aggregates encoded by prometheus-client, in one read snapshot."""
 
 from prometheus_client import CollectorRegistry, generate_latest
-from prometheus_client.core import (CounterMetricFamily, GaugeMetricFamily,
-                                    HistogramMetricFamily)
+from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, HistogramMetricFamily
 from sqlalchemy import case, func, select
 
 from .catalog import BUCKETS, VARIANTS
