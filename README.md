@@ -74,8 +74,10 @@ O laboratório tem como foco demonstrar, de forma prática, o funcionamento do C
 
 ## Documentos principais
 
-- [install-vm.md](install-vm.md): instruções para criar e configurar a máquina virtual Ubuntu
-- [setup-vm.md](setup-vm.md): instalação de Docker, kind, kubectl, Cilium e Hubble
+- [install-vm.md](install-vm.md): criação da máquina virtual Ubuntu (VirtualBox validado; virt-manager preservado)
+- [setup-vm.md](setup-vm.md): preparação da VM e Docker para o laboratório final; instalação manual de kind, Cilium e Hubble para os protótipos inicial e intermediário
+- [lab-prototipo-final/VM-192.168.122.131.md](lab-prototipo-final/VM-192.168.122.131.md): execução do laboratório final em VM, com túnel SSH
+- [lab-prototipo-final/SOLUCAO-DE-PROBLEMAS.md](lab-prototipo-final/SOLUCAO-DE-PROBLEMAS.md): erros comuns de instalação e execução, com causa e correção
 - [lab-prototipo-inicial/README.md](lab-prototipo-inicial/README.md): descrição do protótipo inicial do laboratório
 - [lab-prototipo-inicial/lab-app.yaml](lab-prototipo-inicial/lab-app.yaml): manifest com os pods de exemplo do ambiente
 - [lab-prototipo-inicial/lab-services.yaml](lab-prototipo-inicial/lab-services.yaml): serviços do cluster para comunicação interna
