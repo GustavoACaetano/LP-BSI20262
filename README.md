@@ -1,5 +1,11 @@
 # Cilium Lab — Prototipação de observabilidade de rede em Kubernetes
 
+## Vídeo de apresentação sobre o tema
+
+[![Apresentação - Identificando Tráfego de Agentes de IA com eBPF](https://youtu.be/266UlbZLS38)](https://youtu.be/266UlbZLS38)
+
+---
+
 Para trabalhar com agentes neste repositório, consulte [AGENTS.md](AGENTS.md).
 As skills de operação, experimentos e evolução das instruções ficam em
 [.agents/skills](.agents/skills). O laboratório atual está em
